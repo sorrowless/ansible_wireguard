@@ -1,0 +1,74 @@
+---
+- name: Check whether WireGuard log service is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/wireguard-log.service
+  register: wireguard_log_service_unit
+
+- name: Check whether WireGuard kernel debug control is available
+  ansible.builtin.stat:
+    path: /sys/kernel/debug/dynamic_debug/control
+  register: wireguard_dyndbg_control
+  when: not (wireguard_logs_enabled | bool)
+
+- name: Install conntrack
+  ansible.builtin.package:
+    name: conntrack
+    state: present
+  when: wireguard_logs_enabled | bool
+
+- name: Create WireGuard log file
+  ansible.builtin.file:
+    path: "{{ wireguard_log_file }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0640"
+    modification_time: preserve
+    access_time: preserve
+  when: wireguard_logs_enabled | bool
+
+- name: Install WireGuard log collector script
+  ansible.builtin.template:
+    src: wireguard-log.sh.j2
+    dest: /usr/local/sbin/wireguard-log.sh
+    owner: root
+    group: root
+    mode: "0755"
+  when: wireguard_logs_enabled | bool
+  notify: Restart WireGuard log service
+
+- name: Install WireGuard log service
+  ansible.builtin.template:
+    src: wireguard-log.service.j2
+    dest: /etc/systemd/system/wireguard-log.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: wireguard_logs_enabled | bool
+  notify: Restart WireGuard log service
+
+- name: Enable and start WireGuard log service
+  ansible.builtin.systemd:
+    name: wireguard-log
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: wireguard_logs_enabled | bool
+
+- name: Stop WireGuard log service
+  ansible.builtin.systemd:
+    name: wireguard-log
+    enabled: false
+    state: stopped
+  when:
+    - not (wireguard_logs_enabled | bool)
+    - wireguard_log_service_unit.stat.exists
+
+- name: Disable WireGuard kernel debug logs
+  ansible.builtin.command:
+    cmd: sh -c 'echo "module wireguard -p" > /sys/kernel/debug/dynamic_debug/control'
+  when:
+    - not (wireguard_logs_enabled | bool)
+    - wireguard_log_service_unit.stat.exists
+    - wireguard_dyndbg_control.stat.exists
+  changed_when: true

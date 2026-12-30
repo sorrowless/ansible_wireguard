@@ -18,6 +18,9 @@ wireguard_internal_subnet: 10.10.105.0/24
 wireguard_allowed_ips: 0.0.0.0/0
 # Whether to log confs
 wireguard_log_confs: true
+# Write WireGuard handshake and container logs to a file
+wireguard_logs_enabled: false
+wireguard_log_file: /var/log/wireguard.log
 # Docker-related networking settings
 wireguard_docker_network_name: prom_network
 # Labels assigned to docker container

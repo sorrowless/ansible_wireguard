@@ -256,3 +256,6 @@
   with_items: "{{ wireguard_new_peers }}"
   failed_when: False
   tags: ['fetch_configs']
+
+- name: Configure WireGuard logs
+  ansible.builtin.include_tasks: logs.yml

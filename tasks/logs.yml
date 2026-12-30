@@ -10,6 +10,12 @@
   register: wireguard_dyndbg_control
   when: not (wireguard_logs_enabled | bool)
 
+- name: Install conntrack
+  ansible.builtin.package:
+    name: conntrack
+    state: present
+  when: wireguard_logs_enabled | bool
+
 - name: Create WireGuard log file
   ansible.builtin.file:
     path: "{{ wireguard_log_file }}"

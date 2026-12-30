@@ -5,10 +5,12 @@
 # 1. Output of the wireguard container
 # 2. Kernel messages from the WireGuard module
 #
-# Kernel messages use numeric peer ids. The script replaces those ids
-# with peer names from wg0.conf.
+# Kernel messages use numeric peer ids and, behind Docker NAT, the bridge
+# gateway address. The script replaces ids with peer names and restores
+# the real client address from conntrack.
 
 WIREGUARD_CONFIG="{{ wireguard_directory }}/wg_confs/wg0.conf"
+WIREGUARD_PORT="{{ wireguard_server_port }}"
 PEER_CACHE="/run/wireguard-log.peers"
 
 cached_peer_name() {
@@ -54,12 +56,66 @@ peer_key_by_endpoint() {
     | awk -F '\t' -v wanted_endpoint="$wanted_endpoint" 'NR > 1 && $3 == wanted_endpoint { print $1; exit }'
 }
 
+# The first src= and sport= in a conntrack line are the original client address.
+original_endpoint_from_conntrack() {
+  awk '
+    {
+      src = ""
+      sport = ""
+      for (i = 1; i <= NF; i++) {
+        if (src == "" && $i ~ /^src=/) {
+          src = $i
+          sub(/^src=/, "", src)
+        }
+        if (sport == "" && $i ~ /^sport=/) {
+          sport = $i
+          sub(/^sport=/, "", sport)
+        }
+      }
+      if (src != "" && sport != "") {
+        print src ":" sport
+        exit
+      }
+    }
+  '
+}
+
+real_endpoint_by_nat_endpoint() {
+  local nat_endpoint="$1"
+  local nat_ip=""
+  local nat_port=""
+  local real_endpoint=""
+
+  command -v conntrack >/dev/null 2>&1 || return
+  [[ "$nat_endpoint" == *:* ]] || return
+  [[ "$nat_endpoint" != \[* ]] || return
+
+  nat_ip="${nat_endpoint%:*}"
+  nat_port="${nat_endpoint##*:}"
+
+  real_endpoint="$(
+    conntrack -L -p udp --reply-dst "$nat_ip" --reply-port-dst "$nat_port" 2>/dev/null \
+      | original_endpoint_from_conntrack
+  )"
+
+  # If MASQUERADE kept the client port, the original source port is enough.
+  if [[ -z "$real_endpoint" ]]; then
+    real_endpoint="$(
+      conntrack -L -p udp --orig-port-dst "$WIREGUARD_PORT" --orig-port-src "$nat_port" 2>/dev/null \
+        | original_endpoint_from_conntrack
+    )"
+  fi
+
+  printf '%s\n' "$real_endpoint"
+}
+
 rewrite_peer_name() {
   local line="$1"
   local peer_id=""
   local endpoint=""
   local public_key=""
   local peer_name=""
+  local real_endpoint=""
   local endpoint_pattern='\(([^)]+)\)'
 
   # Peer ids are assigned again after the interface or module is recreated.
@@ -74,8 +130,11 @@ rewrite_peer_name() {
   peer_id="${BASH_REMATCH[1]}"
   peer_name="$(cached_peer_name "$peer_id")"
 
-  if [[ -z "$peer_name" ]] && [[ "$line" =~ $endpoint_pattern ]]; then
+  if [[ "$line" =~ $endpoint_pattern ]]; then
     endpoint="${BASH_REMATCH[1]}"
+  fi
+
+  if [[ -z "$peer_name" ]] && [[ -n "$endpoint" ]]; then
     public_key="$(peer_key_by_endpoint "$endpoint")"
     peer_name="$(peer_name_by_key "$public_key")"
     if [[ -n "$peer_name" ]]; then
@@ -85,6 +144,13 @@ rewrite_peer_name() {
 
   if [[ -n "$peer_name" ]]; then
     line="$(printf '%s\n' "$line" | sed -E "s/([Pp]eer) ${peer_id}([^0-9]|\$)/\1 ${peer_name}\2/")"
+  fi
+
+  if [[ -n "$endpoint" ]]; then
+    real_endpoint="$(real_endpoint_by_nat_endpoint "$endpoint")"
+    if [[ -n "$real_endpoint" && "$real_endpoint" != "$endpoint" ]]; then
+      line="${line//(${endpoint})/(${real_endpoint})}"
+    fi
   fi
 
   printf '%s\n' "$line"
